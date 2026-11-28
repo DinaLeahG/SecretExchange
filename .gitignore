@@ -6,3 +6,5 @@ admin.key
 local.env
 node_modules/
 people.txt
+supabase/
+apps-script/

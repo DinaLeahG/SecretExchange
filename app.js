@@ -95,6 +95,7 @@
   let assignments = [];
   let pastPairs = [];      // imported history: [{id, giver, receiver}]
   let preview = null;      // unsaved draw: [{giver_id, receiver_id}]
+  let previewNewOnly = false; // preview only matches new people, to add to the current draw
   let notice = "";
   const revealed = {};
   const expanded = new Set();
@@ -187,7 +188,7 @@
     family = fam.data;
     myRole = role.data ? role.data.role : "admin";
     storageSet(LAST_FAMILY_KEY, id);
-    preview = null; notice = "";
+    preview = null; previewNewOnly = false; notice = "";
     expanded.clear();
     Object.keys(revealed).forEach((k) => delete revealed[k]);
     views("appView");
@@ -531,7 +532,16 @@
 
   function currentDraw() { return draws[0] || null; }
   function assignmentsFor(drawId) { return assignments.filter((a) => a.draw_id === drawId); }
-  function invalidatePreview() { if (preview) { preview = null; renderDraw(); } }
+  function invalidatePreview() { preview = null; previewNewOnly = false; renderDraw(); }
+
+  // Active people who aren't in the current draw yet (added after it was drawn).
+  function newPeople() {
+    const d = currentDraw();
+    if (!d) return [];
+    const inDraw = new Set();
+    assignmentsFor(d.id).forEach((a) => { inDraw.add(a.giver_id); inDraw.add(a.receiver_id); });
+    return members.filter((m) => m.active && !inDraw.has(m.id));
+  }
 
   function blocked(giver, other, recentReceivers) {
     if ((recentReceivers.get(giver.id) || new Set()).has(other.id)) return true;
@@ -584,8 +594,9 @@
     return { pairs: group.map((g, i) => ({ giver_id: g.id, receiver_id: group[pick[i]].id })) };
   }
 
-  function makeDraw() {
-    const active = members.filter((m) => m.active);
+  // newOnly: match only people missing from the current draw, among themselves, leaving everyone else's match as is.
+  function makeDraw(newOnly) {
+    const active = newOnly ? newPeople() : members.filter((m) => m.active);
     const recentReceivers = new Map();
     draws.slice(0, family.avoid_recent_draws || 0).forEach((d) => {
       assignmentsFor(d.id).forEach((a) => {
@@ -593,12 +604,16 @@
         recentReceivers.get(a.giver_id).add(a.receiver_id);
       });
     });
-    const adults = solve(active.filter((m) => m.group_name === "Adults"), "Adults", recentReceivers);
-    const kids = solve(active.filter((m) => m.group_name === "Kids"), "Kids", recentReceivers);
+    const adults = solve(active.filter((m) => m.group_name === "Adults"), newOnly ? "New adults" : "Adults", recentReceivers);
+    const kids = solve(active.filter((m) => m.group_name === "Kids"), newOnly ? "New kids" : "Kids", recentReceivers);
     const error = adults.error || kids.error;
-    if (error) { notice = banner("bad", error); preview = null; renderDraw(); return; }
+    if (error) {
+      const hint = newOnly ? " New people can only draw each other, so add another, or do a new draw for everyone." : "";
+      notice = banner("bad", error + hint); preview = null; previewNewOnly = false; renderDraw(); return;
+    }
     preview = adults.pairs.concat(kids.pairs);
-    if (preview.length < 2) { preview = null; notice = banner("bad", "Add at least 2 people first."); renderDraw(); return; }
+    previewNewOnly = !!newOnly;
+    if (preview.length < 2) { preview = null; previewNewOnly = false; notice = banner("bad", "Add at least 2 people first."); renderDraw(); return; }
     const noEmail = active.filter((m) => !m.email).map((m) => m.name);
     notice = noEmail.length ? banner("gold", "No email for: " + noEmail.join(", ")) : "";
     Object.keys(revealed).forEach((k) => delete revealed[k]);
@@ -607,14 +622,17 @@
 
   function banner(kind, text) { return `<div class="banner ${kind}">${esc(text)}</div>`; }
 
+  // Returns the giver ids that were saved, or null if saving failed.
   async function saveDraw() {
+    const givers = preview.map((p) => p.giver_id);
     try {
-      await persist(() => sb.rpc("save_draw", { p_family: family.id, p_pairs: preview }));
-      preview = null;
-      notice = banner("ok", "Draw saved. Ready to send.");
+      if (previewNewOnly) await persist(() => sb.rpc("add_to_draw", { p_draw: currentDraw().id, p_pairs: preview }));
+      else await persist(() => sb.rpc("save_draw", { p_family: family.id, p_pairs: preview }));
+      notice = banner("ok", previewNewOnly ? `Added ${givers.length} new people to the draw. Ready to send.` : "Draw saved. Ready to send.");
+      preview = null; previewNewOnly = false;
       await loadDraws();
-      return true;
-    } catch (e) { return false; }
+      return givers;
+    } catch (e) { return null; }
   }
 
   async function deleteCurrentDraw() {
@@ -725,13 +743,18 @@
     const rows = preview || (d ? assignmentsFor(d.id) : []);
     let status = "";
 
-    if (preview) {
+    if (preview && previewNewOnly) {
+      controls.innerHTML = '<button class="ghost" data-act="cancel">Cancel</button><button data-act="drawNew">Reshuffle</button><button data-act="save">Add to draw</button><button class="primary" data-act="saveSend">Add &amp; send to them</button>';
+      status = banner("gold", "Preview for new people only. Everyone else keeps their match.");
+    } else if (preview) {
       controls.innerHTML = '<button class="ghost" data-act="cancel">Cancel</button><button data-act="draw">Reshuffle</button><button data-act="save">Save draw</button><button class="primary" data-act="saveSend">Save &amp; send all</button>';
       status = banner("gold", "Preview. Save to lock it in.");
     } else if (d) {
       const unsent = rows.filter((r) => !r.sent_at).length;
+      const fresh = newPeople().length;
       controls.innerHTML =
         '<button class="ghost" data-act="deleteDraw">Delete</button><button class="ghost" data-act="download">Download</button><button data-act="draw">New draw</button>' +
+        (fresh ? `<button data-act="drawNew">Draw for ${fresh} new</button>` : "") +
         (unsent
           ? `<button class="primary" data-act="sendAll">Send all${unsent < rows.length ? ` (${unsent} left)` : ""}</button>`
           : '<button data-act="resendAll">Resend all</button>');
@@ -772,11 +795,20 @@
     button.disabled = true;
     try {
       if (act !== "download") notice = "";
-      if (act === "draw") makeDraw();
+      if (act === "draw") makeDraw(false);
+      else if (act === "drawNew") makeDraw(true);
       else if (act === "save") await saveDraw();
-      else if (act === "saveSend") { if (await saveDraw()) await sendEmails(currentDraw().id, null, false); }
+      else if (act === "saveSend") {
+        const addingNew = previewNewOnly;
+        const givers = await saveDraw();
+        if (givers) {
+          // When adding new people, email only them; a fresh draw emails everyone not yet sent.
+          const ids = addingNew ? assignmentsFor(currentDraw().id).filter((a) => givers.includes(a.giver_id)).map((a) => a.id) : null;
+          await sendEmails(currentDraw().id, ids, false);
+        }
+      }
       else if (act === "resendAll") { if (window.confirm("Email everyone their match again?")) await sendEmails(currentDraw().id, null, true); }
-      else if (act === "cancel") { preview = null; renderDraw(); }
+      else if (act === "cancel") { preview = null; previewNewOnly = false; renderDraw(); }
       else if (act === "sendAll") await sendEmails(currentDraw().id, null, false);
       else if (act === "deleteDraw") await deleteCurrentDraw();
       else if (act === "download") {
