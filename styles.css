@@ -388,7 +388,9 @@ body > #appView, body > .center-view, body > .wl { flex: 1 0 auto; width: 100%; 
 .compose-section:not([open]) { gap: 0; }
 .compose-section summary { cursor: pointer; font-weight: 600; font-size: 14px; }
 .box-fields { display: grid; gap: 12px; }
-.box-fields.off { opacity: .45; pointer-events: none; }
+.box-fields, .button-fields { display: grid; gap: 12px; }
+.box-fields.off, .button-fields.off { opacity: .45; pointer-events: none; }
+.field-note.bad { color: var(--bad); }
 .swatches { display: flex; gap: 8px; }
 .swatch { width: 28px; height: 28px; padding: 0; border-radius: 999px; border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
 .swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink); }

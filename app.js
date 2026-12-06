@@ -765,8 +765,12 @@
     send.hidden = !emailCtx.send;
     if (emailCtx.send) send.textContent = `Send to ${emailCtx.count} ${emailCtx.count === 1 ? "person" : "people"}`;
     $("emailFootNote").textContent = emailCtx.send ? "Your changes are saved for next time." : "";
-    renderEmailPreview();
     $("emailDialog").showModal();
+    // A fresh preview frame each time: Chrome stops painting an iframe whose popup was closed
+    // and reopened, which left every preview after the first one blank.
+    const frame = $("previewFrame");
+    frame.replaceWith(frame.cloneNode(false));
+    renderEmailPreview();
   }
 
   // Form fields are tagged data-t="<template key>"; checkboxes hold the show/hide switches.
@@ -795,8 +799,13 @@
     return row;
   }
 
+  // Dims the box/button settings when they're switched off, and flags a button link that won't work.
   function syncBoxFields() {
-    document.querySelector(".box-fields").classList.toggle("off", !document.querySelector('#emailCompose [data-t="showBox"]').checked);
+    const val = (k) => document.querySelector(`#emailCompose [data-t="${k}"]`);
+    document.querySelector(".box-fields").classList.toggle("off", !val("showBox").checked);
+    document.querySelector(".button-fields").classList.toggle("off", !val("showButton").checked);
+    const url = val("buttonUrl").value.trim();
+    $("buttonUrlNote").hidden = !val("showButton").checked || !url || Emails.SAFE_URL.test(url);
   }
 
   function emailTemplate() {
@@ -823,7 +832,15 @@
       name: "Sam", match: "Leah", when, wishlistUrl: shareUrl()
     });
     $("previewSubject").textContent = email.subject;
-    $("previewFrame").srcdoc = email.html;
+    // Write straight into the frame (no reload, so no blank flash while typing) and keep the scroll spot.
+    // The frame can't run scripts (sandbox), and links in it open in a new tab.
+    const doc = $("previewFrame").contentDocument;
+    if (!doc) return;
+    const y = doc.defaultView ? doc.defaultView.scrollY : 0;
+    doc.open();
+    doc.write(email.html.replace("<head>", '<head><base target="_blank">'));
+    doc.close();
+    if (y) doc.defaultView.scrollTo(0, y);
   }
 
   let previewTimer;
@@ -1103,7 +1120,7 @@
   $("sendPartyReminder").addEventListener("click", openPartyReminder);
   $("emailEditors").addEventListener("click", (e) => { const b = e.target.closest("[data-email]"); if (b) openEmail(b.dataset.email); });
   const compose = $("emailCompose");
-  compose.addEventListener("input", queueEmailPreview);
+  compose.addEventListener("input", () => { syncBoxFields(); queueEmailPreview(); });
   compose.addEventListener("change", () => { syncBoxFields(); renderEmailPreview(); });
   compose.addEventListener("click", onComposeClick);
   // Placeholder chips go into whichever text box was used last.
@@ -1122,7 +1139,6 @@
   $("emailSave").addEventListener("click", onEmailSave);
   $("emailSend").addEventListener("click", onEmailSend);
   $("emailClose").addEventListener("click", () => $("emailDialog").close());
-  $("emailDialog").addEventListener("close", () => { emailCtx = null; });
   $("addAdminForm").addEventListener("submit", addAdmin);
 
   // Phone menu (☰): open/close, and close on outside click, Escape, or choosing an item.

@@ -23,6 +23,9 @@
   };
   const STANDARD_DETAILS = [{ label: "Occasion", value: "{occasion}" }, { label: "Budget", value: "{budget}" }];
   const SECRET = "Remember, it's a secret 🤫";
+  // An optional big button, e.g. "Join on Zoom", with a line under it for the meeting ID/passcode.
+  const BUTTON_DEFAULTS = { showButton: false, buttonLabel: "Join on Zoom", buttonUrl: "", buttonNote: "", buttonPlace: "afterBox" };
+  const BUTTON_PLACES = ["afterMessage", "afterBox", "end"];
 
   const TYPES = {
     match: {
@@ -33,6 +36,7 @@
         message: "Hi {name},\n\nThe names have been drawn. Here's who you're shopping for.",
         showBox: true, boxColor: "blue", boxLabel: "Your match", boxValue: "{match}", boxNote: "",
         details: STANDARD_DETAILS,
+        ...BUTTON_DEFAULTS,
         showLink: true, linkLabel: "See {match}'s wishlist",
         footer: SECRET
       }
@@ -46,6 +50,7 @@
         time: "",
         showBox: true, boxColor: "blue", boxLabel: "The drawing is", boxValue: "{date}", boxNote: "{time}",
         details: STANDARD_DETAILS,
+        ...BUTTON_DEFAULTS,
         showLink: true, linkLabel: "Add to your wishlist",
         footer: "See you soon!"
       }
@@ -59,6 +64,7 @@
         time: "",
         showBox: true, boxColor: "blue", boxLabel: "The party is", boxValue: "{date}", boxNote: "{time}",
         details: STANDARD_DETAILS,
+        ...BUTTON_DEFAULTS,
         showLink: true, linkLabel: "See {match}'s wishlist",
         footer: SECRET
       }
@@ -68,7 +74,8 @@
   // Length limits. Required fields fall back to the default when left empty;
   // optional ones may be blank (a blank part is simply left out of the email).
   const REQUIRED = { subject: 200, message: 3000, boxValue: 100, linkLabel: 80 };
-  const OPTIONAL = { boxLabel: 60, boxNote: 120, footer: 200, time: 60 };
+  const OPTIONAL = { boxLabel: 60, boxNote: 120, footer: 200, time: 60, buttonNote: 200 };
+  const SAFE_URL = /^https?:\/\/[^\s<>"]+$/;
   const MAX_DETAILS = 10;
 
   // The match email's subject used to be its own setting (email_subject); it still counts.
@@ -99,6 +106,12 @@
     out.details = rows.slice(0, MAX_DETAILS)
       .map((r) => ({ label: text(r && r.label, 40).replace(/\n+/g, " "), value: text(r && r.value, 300) }))
       .filter((r) => r.label || r.value);
+    out.showButton = pick("showButton") === true;
+    out.buttonLabel = text(pick("buttonLabel"), 60).replace(/\n+/g, " ") || def.buttonLabel;
+    const url = text(pick("buttonUrl"), 500);
+    out.buttonUrl = SAFE_URL.test(url) ? url : ""; // only real web links
+    out.buttonNote = text(pick("buttonNote"), OPTIONAL.buttonNote);
+    out.buttonPlace = BUTTON_PLACES.includes(pick("buttonPlace")) ? pick("buttonPlace") : def.buttonPlace;
     out.showLink = pick("showLink") !== false;
     out.linkLabel = text(pick("linkLabel"), REQUIRED.linkLabel) || def.linkLabel;
     out.footer = text(pick("footer"), OPTIONAL.footer);
@@ -199,6 +212,21 @@ ${inner}
     </table>`;
   }
 
+  // A "bulletproof" button: a colored table cell, which shows up as a button in every mail app.
+  function bigButton(color, label, url, note) {
+    const c = COLORS[color];
+    return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 0">
+            <tr><td align="center">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+                <td align="center" bgcolor="${c.ink}" style="background:${c.ink};border-radius:999px">
+                  <a href="${escapeHtml(url)}" style="display:inline-block;padding:14px 32px;font:600 16px/1.2 ${FONT};color:#ffffff;text-decoration:none;border-radius:999px">${escapeHtml(label)}</a>
+                </td>
+              </tr></table>
+              ${note ? `<div style="padding-top:10px;font:13px/1.5 ${FONT};color:#6b6f78">${linkify(note, c.ink).replace(/\n/g, "<br>")}</div>` : ""}
+            </td></tr>
+          </table>`;
+  }
+
   const giftLink = (url, label) =>
     `<p style="margin:24px 0 0;font:15px/1.5 ${FONT}">🎁&nbsp; <a href="${escapeHtml(url)}" style="color:#2446c7;font-weight:600;text-decoration:underline">${escapeHtml(label)}</a></p>`;
 
@@ -224,10 +252,14 @@ ${inner}
     // A row whose value comes out empty (say, no budget set) is left out.
     const rows = tpl.details.map((r) => ({ label: f(r.label), value: f(r.value) })).filter((r) => r.value);
     const linkLabel = f(tpl.linkLabel);
+    const button = tpl.showButton && tpl.buttonUrl ? { label: f(tpl.buttonLabel), url: tpl.buttonUrl, note: f(tpl.buttonNote) } : null;
+    const buttonHtml = (place) => (button && tpl.buttonPlace === place ? bigButton(tpl.boxColor, button.label, button.url, button.note) : "");
+    const buttonText = button ? [`${button.label}: ${button.url}`, button.note ? unlink(button.note) : ""] : [];
     const footer = f(tpl.footer);
 
     const body = plainText([
       unlink(message), "",
+      ...buttonText, "",
       box ? [box.label, box.value].filter(Boolean).join(": ") + (box.note ? ` (${unlink(box.note)})` : "") : "",
       ...rows.map((r) => (r.label ? `${r.label}: ` : "") + unlink(r.value)), "",
       tpl.showLink ? `🎁 ${linkLabel}: ${wishlistUrl}` : "", "",
@@ -236,15 +268,17 @@ ${inner}
     const html = emailShell({
       preview: unlink(message).replace(/\s+/g, " ").slice(0, 150),
       footer, signoff: family.signoff,
-      inner: messageHtml(message) +
+      inner: messageHtml(message) + buttonHtml("afterMessage").replace("margin:24px 0 0", "margin:0 0 24px") +
         (box ? highlightBox(tpl.boxColor, box.label, box.value, box.note) : "") +
-        detailRows(rows, !box) +
-        (tpl.showLink ? giftLink(wishlistUrl, linkLabel) : "")
+        buttonHtml("afterBox") +
+        detailRows(rows, !box && !(button && tpl.buttonPlace === "afterBox")) +
+        (tpl.showLink ? giftLink(wishlistUrl, linkLabel) : "") +
+        buttonHtml("end")
     });
     return { subject, body, html };
   }
 
-  const api = { TYPES, COLORS, defaultsFor, resolveTemplate, isDefault, describeDate, build };
+  const api = { TYPES, COLORS, SAFE_URL, defaultsFor, resolveTemplate, isDefault, describeDate, build };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SecretMacabiEmails = api;
 })(typeof window !== "undefined" ? window : this);
