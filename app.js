@@ -40,6 +40,7 @@
     if (/members_family_name_uidx/.test(msg)) return "That name is already on the list.";
     if (/members_email_check/.test(msg)) return "That email address doesn't look right.";
     if (/Failed to fetch|NetworkError/i.test(msg)) return "Connection problem. Try again.";
+    if (/email_templates/.test(msg)) return "Saving email wording needs a database update: run supabase/006_email_templates.sql in Supabase.";
     return msg;
   }
   function views(name) {
@@ -84,6 +85,7 @@
   }
 
   const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
+  const Emails = window.SecretMacabiEmails;
   const pageUrl = window.location.href.split(/[?#]/)[0];
 
   // ---------------------------------------------------------------- state
@@ -659,11 +661,11 @@
     return response.json().catch(() => ({ ok: false, error: "Server error " + response.status }));
   }
 
-  async function sendEmails(drawId, assignmentIds, resend) {
+  async function sendEmails(drawId, assignmentIds, resend, template) {
     notice = banner("gold", "Sending… (can take up to a minute)");
     renderDraw();
     try {
-      const result = await apiPost("/api/send-assignments", { drawId, assignmentIds, resend: !!resend });
+      const result = await apiPost("/api/send-assignments", { drawId, assignmentIds, resend: !!resend, template });
       const failed = (result.results || []).filter((r) => !r.ok);
       const sentNow = (result.results || []).filter((r) => r.ok && !r.skipped).length;
       if (!result.results) notice = banner("bad", result.error || "Sending failed.");
@@ -679,48 +681,159 @@
   function localISO(d) {
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
   }
-  function describeDate(dateStr) {
-    const [y, m, d] = dateStr.split("-").map(Number);
-    const target = new Date(y, m - 1, d);
-    const now = new Date(); now.setHours(0, 0, 0, 0);
-    const days = Math.round((target - now) / 86400000);
-    if (days === 0) return "today";
-    if (days === 1) return "tomorrow";
-    if (days > 1 && days < 7) return `in ${days} days`;
-    return "on " + target.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
-  }
   function setupHeadsUpDate() {
-    const input = $("headsUpDate");
     const today = new Date();
     const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
-    input.min = localISO(today);
-    if (!input.value || input.value < input.min) input.value = localISO(tomorrow);
+    ["headsUpDate", "partyDate"].forEach((id) => {
+      const input = $(id);
+      input.min = localISO(today);
+      if (!input.value || input.value < input.min) input.value = localISO(tomorrow);
+    });
   }
 
-  async function sendHeadsUp() {
-    const recipients = members.filter((m) => m.active && m.email);
-    if (!recipients.length) { toast("Nobody taking part has an email yet.", "bad"); return; }
-    const date = $("headsUpDate").value;
-    const today = localISO(new Date());
-    if (!date || date < today) { toast("Pick a drawing date from today onward.", "bad"); return; }
-    if (!window.confirm(`Email ${recipients.length} ${recipients.length === 1 ? "person" : "people"} that the drawing is ${describeDate(date)}?`)) return;
-    const button = $("sendHeadsUp");
-    button.disabled = true;
-    button.textContent = "Sending…";
+  // Shows the result of a bulk send (heads-up or party reminder) above the draw.
+  async function sendBulk(label, path, body) {
+    notice = banner("gold", "Sending… (can take up to a minute)");
+    renderDraw();
     try {
-      const result = await apiPost("/api/send-heads-up", { familyId: family.id, date, today });
+      const result = await apiPost(path, body);
       const failed = (result.results || []).filter((r) => !r.ok);
       const sent = (result.results || []).filter((r) => r.ok).length;
       if (!result.results) notice = banner("bad", result.error || "Sending failed.");
-      else if (failed.length) notice = `<div class="banner bad">Heads-up sent to ${sent}. ${failed.length} failed:<br>${failed.map((f) => esc(f.error)).join("<br>")}</div>`;
-      else notice = banner("ok", `Heads-up sent to ${sent} ${sent === 1 ? "person" : "people"}.`);
+      else if (failed.length) notice = `<div class="banner bad">${esc(label)} sent to ${sent}. ${failed.length} failed:<br>${failed.map((f) => esc(f.error)).join("<br>")}</div>`;
+      else notice = banner("ok", `${label} sent to ${sent} ${sent === 1 ? "person" : "people"}.`);
     } catch (error) {
       notice = banner("bad", friendlyError(error));
-    } finally {
-      button.disabled = false;
-      button.textContent = "Send";
-      renderDraw();
     }
+    renderDraw();
+  }
+
+  function openHeadsUp() {
+    const count = members.filter((m) => m.active && m.email).length;
+    if (!count) { toast("Nobody taking part has an email yet.", "bad"); return; }
+    openEmail("headsUp", {
+      count, dateInput: $("headsUpDate"),
+      send: (template, date) => sendBulk("Heads-up", "/api/send-heads-up", { familyId: family.id, date, today: localISO(new Date()), template })
+    });
+  }
+
+  function openPartyReminder() {
+    const d = currentDraw();
+    if (!d) { toast("Draw names first.", "bad"); return; }
+    const count = assignmentsFor(d.id).filter((r) => (memberById(r.giver_id) || {}).email).length;
+    if (!count) { toast("Nobody in this draw has an email yet.", "bad"); return; }
+    openEmail("party", {
+      count, dateInput: $("partyDate"),
+      send: (template, date) => sendBulk("Party reminder", "/api/send-party-reminder", { drawId: d.id, date, today: localISO(new Date()), template })
+    });
+  }
+
+  // Match emails for the current draw. ids = only these assignments; resend = include already-sent ones.
+  function openMatchEmail(ids, resend) {
+    const d = currentDraw();
+    if (!d) return;
+    const count = assignmentsFor(d.id)
+      .filter((r) => (!ids || ids.includes(r.id)) && (resend || !r.sent_at) && (memberById(r.giver_id) || {}).email).length;
+    if (!count) { toast("Nobody left to email.", "bad"); return; }
+    openEmail("match", { count, send: (template) => sendEmails(d.id, ids, resend, template) });
+  }
+
+  // ================================================================= EMAIL EDITOR
+  // One popup for every email: edit the subject and message, see a live preview, then save or send.
+  // Wording is saved per family (families.email_templates), so it's ready next time.
+  let emailCtx = null;   // { type, count, dateInput, send }
+  let emailField = null; // the field a placeholder chip inserts into
+
+  function openEmail(type, opts) {
+    const t = Emails.TYPES[type];
+    emailCtx = Object.assign({ type }, opts || {});
+    const tpl = Emails.resolveTemplate(type, family);
+    $("emailDialogTitle").textContent = t.label;
+    $("emailSubject").value = tpl.subject;
+    $("emailMessage").value = tpl.message;
+    emailField = $("emailMessage");
+
+    const dated = type !== "match";
+    $("emailDateWrap").hidden = !dated;
+    $("emailDateLabel").textContent = type === "party" ? "Party date" : "Drawing date";
+    if (dated) {
+      const date = $("emailDate");
+      date.min = localISO(new Date());
+      date.value = (emailCtx.dateInput && emailCtx.dateInput.value) || (type === "party" ? $("partyDate").value : $("headsUpDate").value);
+    }
+
+    $("emailChips").innerHTML = t.placeholders.map((p) => `<button type="button" class="chip-btn" data-ph="${p}">{${p}}</button>`).join("");
+    const send = $("emailSend");
+    send.hidden = !emailCtx.send;
+    if (emailCtx.send) send.textContent = `Send to ${emailCtx.count} ${emailCtx.count === 1 ? "person" : "people"}`;
+    $("emailFootNote").textContent = emailCtx.send ? "Your wording is saved for next time." : "";
+    renderEmailPreview();
+    $("emailDialog").showModal();
+  }
+
+  function emailTemplate() {
+    return { subject: $("emailSubject").value, message: $("emailMessage").value };
+  }
+
+  function renderEmailPreview() {
+    if (!emailCtx) return;
+    const today = localISO(new Date());
+    const when = Emails.describeDate($("emailDate").value, today) || Emails.describeDate(today, today);
+    const email = Emails.build({
+      type: emailCtx.type, family, template: emailTemplate(),
+      name: "Sam", match: "Leah", when, wishlistUrl: shareUrl()
+    });
+    $("previewSubject").textContent = email.subject;
+    $("previewFrame").srcdoc = email.html;
+  }
+
+  let previewTimer;
+  function queueEmailPreview() { clearTimeout(previewTimer); previewTimer = setTimeout(renderEmailPreview, 150); }
+
+  // Saves the wording; wording that matches the default isn't stored, so it follows future default changes.
+  async function saveEmailTemplate(type, template) {
+    const clean = Emails.resolveTemplate(type, family, template);
+    const def = Emails.defaultsFor(type, family);
+    const next = Object.assign({}, family.email_templates || {});
+    if (clean.subject === def.subject && clean.message === def.message) delete next[type];
+    else next[type] = clean;
+    await persist(() => sb.from("families").update({ email_templates: next }).eq("id", family.id));
+    family.email_templates = next;
+  }
+
+  async function onEmailSave() {
+    try {
+      await saveEmailTemplate(emailCtx.type, emailTemplate());
+      toast("Email wording saved.");
+      if (!emailCtx.send) $("emailDialog").close();
+    } catch (e) {}
+  }
+
+  async function onEmailSend() {
+    const ctx = emailCtx;
+    const template = Emails.resolveTemplate(ctx.type, family, emailTemplate());
+    let date = null;
+    if (ctx.type !== "match") {
+      date = $("emailDate").value;
+      if (!date || date < localISO(new Date())) { toast("Pick a date from today onward.", "bad"); return; }
+      if (ctx.dateInput) ctx.dateInput.value = date;
+    }
+    $("emailDialog").close();
+    // Sending still works if saving fails (e.g. the database update hasn't been run yet).
+    try { await saveEmailTemplate(ctx.type, template); } catch (e) {}
+    await ctx.send(template, date);
+  }
+
+  function insertPlaceholder(event) {
+    const chip = event.target.closest("[data-ph]");
+    if (!chip) return;
+    const field = emailField || $("emailMessage");
+    const text = "{" + chip.dataset.ph + "}";
+    const start = field.selectionStart ?? field.value.length;
+    const end = field.selectionEnd ?? field.value.length;
+    field.setRangeText(text, start, end, "end");
+    field.focus();
+    renderEmailPreview();
   }
 
   function nameOf(id) { return (memberById(id) || { name: "(removed)" }).name; }
@@ -763,6 +876,7 @@
       controls.innerHTML = '<button class="primary" data-act="draw">Draw names</button>';
     }
     $("headsUpBar").hidden = !!preview;
+    $("partyBar").hidden = !!preview || !d;
     $("drawMsg").innerHTML = notice + status;
 
     const box = $("results");
@@ -804,12 +918,12 @@
         if (givers) {
           // When adding new people, email only them; a fresh draw emails everyone not yet sent.
           const ids = addingNew ? assignmentsFor(currentDraw().id).filter((a) => givers.includes(a.giver_id)).map((a) => a.id) : null;
-          await sendEmails(currentDraw().id, ids, false);
+          openMatchEmail(ids, false);
         }
       }
-      else if (act === "resendAll") { if (window.confirm("Email everyone their match again?")) await sendEmails(currentDraw().id, null, true); }
+      else if (act === "resendAll") openMatchEmail(null, true);
       else if (act === "cancel") { preview = null; previewNewOnly = false; renderDraw(); }
-      else if (act === "sendAll") await sendEmails(currentDraw().id, null, false);
+      else if (act === "sendAll") openMatchEmail(null, false);
       else if (act === "deleteDraw") await deleteCurrentDraw();
       else if (act === "download") {
         const blob = new Blob([resultsText(assignmentsFor(currentDraw().id))], { type: "text/plain;charset=utf-8" });
@@ -936,7 +1050,25 @@
   });
   $("regenShare").addEventListener("click", regenerateShare);
   $("testEmail").addEventListener("click", testEmail);
-  $("sendHeadsUp").addEventListener("click", sendHeadsUp);
+  $("sendHeadsUp").addEventListener("click", openHeadsUp);
+  $("sendPartyReminder").addEventListener("click", openPartyReminder);
+  $("emailEditors").addEventListener("click", (e) => { const b = e.target.closest("[data-email]"); if (b) openEmail(b.dataset.email); });
+  ["emailSubject", "emailMessage"].forEach((id) => {
+    $(id).addEventListener("input", queueEmailPreview);
+    $(id).addEventListener("focus", () => { emailField = $(id); });
+  });
+  $("emailDate").addEventListener("input", renderEmailPreview);
+  $("emailChips").addEventListener("click", insertPlaceholder);
+  $("emailReset").addEventListener("click", () => {
+    const def = Emails.defaultsFor(emailCtx.type, family);
+    $("emailSubject").value = def.subject;
+    $("emailMessage").value = def.message;
+    renderEmailPreview();
+  });
+  $("emailSave").addEventListener("click", onEmailSave);
+  $("emailSend").addEventListener("click", onEmailSend);
+  $("emailClose").addEventListener("click", () => $("emailDialog").close());
+  $("emailDialog").addEventListener("close", () => { emailCtx = null; });
   $("addAdminForm").addEventListener("submit", addAdmin);
 
   // Phone menu (☰): open/close, and close on outside click, Escape, or choosing an item.

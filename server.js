@@ -3,6 +3,7 @@ require('dotenv').config({ path: 'local.env' });
 
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
+const emails = require('./emails');
 
 // Trim stray spaces/newlines/quotes that often sneak in when pasting into a dashboard.
 const env = (key, fallback = '') => String(process.env[key] ?? fallback).trim().replace(/^["']|["']$/g, '').trim();
@@ -42,10 +43,6 @@ app.use((req, res, next) => {
 });
 
 // ---------- helpers ----------
-const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => (
-  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
-));
-
 // Simple per-user limit so a stolen login can't be used to blast email.
 const sendLog = new Map();
 function withinRateLimit(userId, count, maxPerHour = 150) {
@@ -91,127 +88,12 @@ async function callMailer(payload) {
   }
 }
 
-// ---------- email design (shared by every email) ----------
-const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
-const SERIF = "Georgia,'Times New Roman',serif";
-
-// The white card with "Secret Macabi" header and a quiet footer.
-// `preview` is the hidden inbox-preview line; padding stops Gmail pulling body text into it.
-function emailShell({ preview, inner, signoff, footer = "Remember, it's a secret 🤫" }) {
-  const previewPad = '&#8204;&nbsp;'.repeat(120);
-  return `<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"></head>
-<body style="margin:0;padding:0;background:#f4f4f1">
-  <div style="display:none;font-size:1px;color:#f4f4f1;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all">${escapeHtml(preview)}${previewPad}</div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f4f4f1">
-    <tr><td align="center" style="padding:32px 16px">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px">
-        <tr><td align="center" style="padding:0 0 20px;font:20px/1 ${SERIF};color:#2446c7">Secret Macabi</td></tr>
-        <tr><td style="background:#ffffff;border:1px solid #e4e4e0;border-radius:14px;padding:32px 32px 28px">
-${inner}
-        </td></tr>
-        <tr><td align="center" style="padding:20px 8px 0;font:13px/1.6 ${FONT};color:#8a8e96">
-          ${escapeHtml(footer)}${signoff ? `<br>${escapeHtml(signoff)}` : ''}
-        </td></tr>
-      </table>
-    </td></tr>
-  </table>
-</body></html>`;
-}
-
-const emailText = (text, color = '#17191e', margin = '0 0 6px') =>
-  `<p style="margin:${margin};font:15px/1.5 ${FONT};color:${color}">${text}</p>`;
-
-function highlightBox(label, value, sub) {
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef1fc;border-radius:10px">
-            <tr><td align="center" style="padding:22px 16px">
-              <div style="font:600 12px/1 ${FONT};letter-spacing:1.5px;text-transform:uppercase;color:#2446c7">${escapeHtml(label)}</div>
-              <div style="padding-top:10px;font:28px/1.2 ${SERIF};color:#17191e">${escapeHtml(value)}</div>
-              ${sub ? `<div style="padding-top:6px;font:14px/1.4 ${FONT};color:#6b6f78">${escapeHtml(sub)}</div>` : ''}
-            </td></tr>
-          </table>`;
-}
-
-function detailRows(family) {
-  const row = (label, value) => value ? `
-      <tr>
-        <td style="padding:10px 0;border-top:1px solid #ececea;font:14px/1.4 ${FONT};color:#6b6f78">${label}</td>
-        <td align="right" style="padding:10px 0;border-top:1px solid #ececea;font:600 14px/1.4 ${FONT};color:#17191e">${escapeHtml(value)}</td>
-      </tr>` : '';
-  const rows = row('Occasion', family.occasion) + row('Budget', family.budget);
-  return rows ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px">${rows}
-      <tr><td colspan="2" style="border-top:1px solid #ececea;font-size:0;line-height:0">&nbsp;</td></tr>
-    </table>` : '';
-}
-
-const giftLink = (url, label) =>
-  `<p style="margin:24px 0 0;font:15px/1.5 ${FONT}">🎁&nbsp; <a href="${escapeHtml(url)}" style="color:#2446c7;font-weight:600;text-decoration:underline">${escapeHtml(label)}</a></p>`;
-
-// Plain-text version for mail apps that don't show HTML; collapses repeated blank lines.
-const plainText = (lines) => lines.filter((line, i, all) => line !== '' || all[i - 1] !== '').join('\n').trim();
-
-// ---------- the assignment email ----------
-function buildEmail(family, giver, receiver, wishlistUrl) {
-  const subject = (family.email_subject || 'Your Secret Macabi match is here!').split('{name}').join(giver.name);
-  const body = plainText([
-    'Your Secret Macabi match is inside 🤫', '', '', '',
-    `Hi ${giver.name},`, '',
-    `You're giving a gift to: ${receiver.name}`,
-    family.occasion ? `Occasion: ${family.occasion}` : '',
-    family.budget ? `Budget: ${family.budget}` : '', '',
-    `🎁 ${receiver.name}'s wishlist: ${wishlistUrl}`, '',
-    "Remember, it's a secret!", family.signoff || ''
-  ]);
-  const html = emailShell({
-    preview: 'Your Secret Macabi match is inside 🤫 Open to find out!',
-    signoff: family.signoff,
-    inner: emailText(`Hi ${escapeHtml(giver.name)},`) +
-      emailText("The names have been drawn. Here's who you're shopping for.", '#6b6f78', '0 0 24px') +
-      highlightBox('Your match', receiver.name) +
-      detailRows(family) +
-      giftLink(wishlistUrl, `See ${receiver.name}'s wishlist`)
-  });
-  return { subject, body, html };
-}
-
-// ---------- the heads-up email (sent before the draw) ----------
-// Dates are plain "YYYY-MM-DD" strings. `today` comes from the organizer's browser so
-// "tomorrow" matches their calendar, not the server's time zone.
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-function describeDrawDate(dateStr, todayStr) {
-  if (!ISO_DATE.test(dateStr || '') || !ISO_DATE.test(todayStr || '')) return null;
-  const toUtc = (d) => { const [y, m, day] = d.split('-').map(Number); return Date.UTC(y, m - 1, day); };
-  const days = Math.round((toUtc(dateStr) - toUtc(todayStr)) / 86400000);
-  if (!Number.isFinite(days) || days < 0 || days > 365) return null;
-  const full = new Date(toUtc(dateStr)).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
-  if (days === 0) return { phrase: 'today', title: 'Today', full };
-  if (days === 1) return { phrase: 'tomorrow', title: 'Tomorrow', full };
-  if (days < 7) return { phrase: `in ${days} days`, title: `In ${days} days`, full };
-  return { phrase: `on ${full}`, title: full, full: '' };
-}
-
-function buildHeadsUpEmail(family, person, when, wishlistUrl) {
-  const subject = `The Secret Macabi drawing is ${when.phrase}!`;
-  const body = plainText([
-    `Hi ${person.name},`, '',
-    `Get ready! The Secret Macabi drawing is ${when.phrase}${when.full ? ` (${when.full})` : ''}.`,
-    'Add a few gift ideas to your wishlist so your Secret Macabi knows what you love.', '',
-    family.occasion ? `Occasion: ${family.occasion}` : '',
-    family.budget ? `Budget: ${family.budget}` : '', '',
-    `🎁 Your wishlist: ${wishlistUrl}`, '',
-    family.signoff || ''
-  ]);
-  const html = emailShell({
-    preview: `The drawing is ${when.phrase}. Add to your wishlist before names are drawn 🎁`,
-    signoff: family.signoff,
-    footer: 'See you soon!',
-    inner: emailText(`Hi ${escapeHtml(person.name)},`) +
-      emailText('Get ready! Add a few gift ideas to your wishlist so your Secret Macabi knows what you love.', '#6b6f78', '0 0 24px') +
-      highlightBox('The drawing is', when.title, when.full) +
-      detailRows(family) +
-      giftLink(wishlistUrl, 'Add to your wishlist')
-  });
-  return { subject, body, html };
+// Email wording from the organizer, if they edited it before sending: { subject, message }.
+// Shape-checked here; length limits and line-break cleanup happen in emails.js.
+function templateFrom(body) {
+  const t = body && body.template;
+  if (!t || typeof t !== 'object') return undefined;
+  return { subject: String(t.subject ?? ''), message: String(t.message ?? '') };
 }
 
 // ---------- routes ----------
@@ -256,7 +138,7 @@ app.post('/api/test-email', async (req, res) => {
 });
 
 // Send assignment emails for a saved draw.
-// Body: { drawId: uuid, assignmentIds?: uuid[], resend?: boolean }
+// Body: { drawId: uuid, assignmentIds?: uuid[], resend?: boolean, template?: { subject, message } }
 app.post('/api/send-assignments', async (req, res) => {
   try {
     const auth = await userClient(req);
@@ -264,12 +146,13 @@ app.post('/api/send-assignments', async (req, res) => {
     if (!isApprovedSender(auth.user)) return res.status(403).json({ ok: false, error: NOT_APPROVED });
     const { sb, user } = auth;
     const { drawId, assignmentIds, resend } = req.body || {};
+    const template = templateFrom(req.body);
     if (!drawId) return res.status(400).json({ ok: false, error: 'drawId is required.' });
 
     // RLS guarantees these queries only return rows for families this user administers.
     const { data: draw, error: drawError } = await sb
       .from('draws')
-      .select('id, family_id, families(name, budget, occasion, signoff, email_subject, share_token)')
+      .select('id, family_id, families(*)')
       .eq('id', drawId)
       .maybeSingle();
     if (drawError) throw drawError;
@@ -297,7 +180,7 @@ app.post('/api/send-assignments', async (req, res) => {
         url.searchParams.set('f', family.share_token);
         url.searchParams.set('me', row.giver_id);
         url.searchParams.set('open', row.receiver_id);
-        outgoing.push({ id: row.id, to: row.giver.email, ...buildEmail(family, row.giver, row.receiver, url.toString()) });
+        outgoing.push({ id: row.id, to: row.giver.email, ...emails.build({ type: 'match', family, template, name: row.giver.name, match: row.receiver?.name || 'your match', wishlistUrl: url.toString() }) });
       }
     }
 
@@ -329,7 +212,7 @@ app.post('/api/send-assignments', async (req, res) => {
 });
 
 // Heads-up email to everyone taking part, sent before the draw.
-// Body: { familyId: uuid, date: 'YYYY-MM-DD', today: 'YYYY-MM-DD' (organizer's local date) }
+// Body: { familyId: uuid, date: 'YYYY-MM-DD', today: 'YYYY-MM-DD' (organizer's local date), template? }
 app.post('/api/send-heads-up', async (req, res) => {
   try {
     const auth = await userClient(req);
@@ -337,12 +220,13 @@ app.post('/api/send-heads-up', async (req, res) => {
     if (!isApprovedSender(auth.user)) return res.status(403).json({ ok: false, error: NOT_APPROVED });
     const { sb, user } = auth;
     const { familyId, date, today } = req.body || {};
-    const when = describeDrawDate(date, today);
+    const when = emails.describeDate(date, today);
+    const template = templateFrom(req.body);
     if (!familyId || !when) return res.status(400).json({ ok: false, error: 'Pick a drawing date from today onward.' });
 
     // RLS: these only return rows if this user is an admin of the family.
     const { data: family, error: famError } = await sb.from('families')
-      .select('id, name, budget, occasion, signoff, share_token').eq('id', familyId).maybeSingle();
+      .select('*').eq('id', familyId).maybeSingle();
     if (famError) throw famError;
     if (!family) return res.status(403).json({ ok: false, error: 'Family not found, or you are not an admin of it.' });
 
@@ -358,7 +242,7 @@ app.post('/api/send-heads-up', async (req, res) => {
       url.searchParams.set('f', family.share_token);
       url.searchParams.set('me', person.id);
       url.searchParams.set('open', person.id);
-      outgoing.push({ id: person.id, to: person.email, ...buildHeadsUpEmail(family, person, when, url.toString()) });
+      outgoing.push({ id: person.id, to: person.email, ...emails.build({ type: 'headsUp', family, template, name: person.name, when, wishlistUrl: url.toString() }) });
     }
     if (!outgoing.length) return res.json({ ok: false, results, error: 'Nobody taking part has an email address.' });
     if (!withinRateLimit(user.id, outgoing.length)) {
@@ -378,12 +262,64 @@ app.post('/api/send-heads-up', async (req, res) => {
   }
 });
 
-// Start the server when run directly; allow tests/previews to import the email builders.
-if (require.main === module) {
-  app.listen(Number(PORT), () => {
-    console.log(`Secret Macabi API listening on http://localhost:${PORT}`);
-  });
-}
+// Party reminder to every giver in the latest draw: "the party is on <date>, got your gift?"
+// Body: { drawId: uuid, date: 'YYYY-MM-DD', today: 'YYYY-MM-DD' (organizer's local date), template? }
+app.post('/api/send-party-reminder', async (req, res) => {
+  try {
+    const auth = await userClient(req);
+    if (!auth) return res.status(401).json({ ok: false, error: 'Please log in again.' });
+    if (!isApprovedSender(auth.user)) return res.status(403).json({ ok: false, error: NOT_APPROVED });
+    const { sb, user } = auth;
+    const { drawId, date, today } = req.body || {};
+    const when = emails.describeDate(date, today);
+    const template = templateFrom(req.body);
+    if (!drawId || !when) return res.status(400).json({ ok: false, error: 'Pick a party date from today onward.' });
 
-module.exports = { buildEmail, buildHeadsUpEmail, describeDrawDate };
+    // RLS: these only return rows if this user is an admin of the draw's family.
+    const { data: draw, error: drawError } = await sb
+      .from('draws')
+      .select('id, families(*)')
+      .eq('id', drawId)
+      .maybeSingle();
+    if (drawError) throw drawError;
+    if (!draw) return res.status(403).json({ ok: false, error: 'Draw not found, or you are not an admin of this family.' });
+
+    const { data: rows, error: rowsError } = await sb
+      .from('assignments')
+      .select('id, giver_id, receiver_id, giver:members!assignments_giver_fkey(name, email), receiver:members!assignments_receiver_fkey(name)')
+      .eq('draw_id', drawId);
+    if (rowsError) throw rowsError;
+
+    const family = draw.families;
+    const results = [];
+    const outgoing = [];
+    for (const row of rows) {
+      if (!row.giver?.email) { results.push({ id: row.id, ok: false, error: `${row.giver?.name || 'This person'} has no email address.` }); continue; }
+      const url = new URL('wishlist.html', SITE_URL);
+      url.searchParams.set('f', family.share_token);
+      url.searchParams.set('me', row.giver_id);
+      url.searchParams.set('open', row.receiver_id);
+      outgoing.push({ id: row.id, to: row.giver.email, ...emails.build({ type: 'party', family, template, name: row.giver.name, match: row.receiver?.name || 'your match', when, wishlistUrl: url.toString() }) });
+    }
+    if (!outgoing.length) return res.json({ ok: false, results, error: 'Nobody in this draw has an email address.' });
+    if (!withinRateLimit(user.id, outgoing.length)) {
+      return res.status(429).json({ ok: false, error: 'Too many emails this hour. Try again later.' });
+    }
+
+    for (let i = 0; i < outgoing.length; i += 50) {
+      const batch = outgoing.slice(i, i + 50);
+      const result = await callMailer({ senderName: family.signoff || 'Secret Macabi', messages: batch });
+      if (!result.ok) { batch.forEach((m) => results.push({ id: m.id, ok: false, error: result.error })); continue; }
+      result.results.forEach((r) => results.push({ id: r.id, ok: r.ok, error: r.error }));
+    }
+    res.json({ ok: results.every((r) => r.ok), results });
+  } catch (error) {
+    console.error('send-party-reminder failed:', error);
+    res.status(500).json({ ok: false, error: error.message || 'Email failed to send.' });
+  }
+});
+
+app.listen(Number(PORT), () => {
+  console.log(`Secret Macabi API listening on http://localhost:${PORT}`);
+});
 
