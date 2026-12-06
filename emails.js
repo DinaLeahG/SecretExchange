@@ -23,8 +23,8 @@
   };
   const STANDARD_DETAILS = [{ label: "Occasion", value: "{occasion}" }, { label: "Budget", value: "{budget}" }];
   const SECRET = "Remember, it's a secret 🤫";
-  // An optional big button, e.g. "Join on Zoom", with a line under it for the meeting ID/passcode.
-  const BUTTON_DEFAULTS = { showButton: false, buttonLabel: "Join on Zoom", buttonUrl: "", buttonNote: "", buttonPlace: "afterBox" };
+  // An optional big button (any link: Zoom, RSVP form…) with an optional line of text under it.
+  const BUTTON_DEFAULTS = { showButton: false, buttonLabel: "Open link", buttonUrl: "", buttonNote: "", buttonPlace: "afterBox" };
   const BUTTON_PLACES = ["afterMessage", "afterBox", "end"];
 
   const TYPES = {

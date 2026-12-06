@@ -764,7 +764,7 @@
     const send = $("emailSend");
     send.hidden = !emailCtx.send;
     if (emailCtx.send) send.textContent = `Send to ${emailCtx.count} ${emailCtx.count === 1 ? "person" : "people"}`;
-    $("emailFootNote").textContent = emailCtx.send ? "Your changes are saved for next time." : "";
+    $("emailFootNote").textContent = "";
     $("emailDialog").showModal();
     // A fresh preview frame each time: Chrome stops painting an iframe whose popup was closed
     // and reopened, which left every preview after the first one blank.
@@ -790,8 +790,8 @@
   function addDetailRow(label, value) {
     const row = document.createElement("div");
     row.className = "detail-row";
-    row.innerHTML = '<input data-d="label" maxlength="40" placeholder="Label (e.g. Zoom)" aria-label="Row label">' +
-      '<input data-d="value" maxlength="300" placeholder="Text or link" aria-label="Row value">' +
+    row.innerHTML = '<input data-d="label" maxlength="40" placeholder="Label" aria-label="Row label">' +
+      '<input data-d="value" maxlength="300" placeholder="Text" aria-label="Row value">' +
       '<button type="button" class="ghost" data-act="removeDetail" aria-label="Remove row">✕</button>';
     row.querySelector('[data-d="label"]').value = label || "";
     row.querySelector('[data-d="value"]').value = value || "";
@@ -1132,7 +1132,7 @@
     addDetailRow("", "").querySelector("input").focus();
   });
   $("emailReset").addEventListener("click", () => {
-    if (!window.confirm("Reset this email to the default wording and layout?")) return;
+    if (!window.confirm("Reset this email to default?")) return;
     fillEmailForm(Emails.resolveTemplate(emailCtx.type, family, Emails.defaultsFor(emailCtx.type, family)));
     renderEmailPreview();
   });
