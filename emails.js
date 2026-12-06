@@ -7,52 +7,124 @@
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
   ));
 
-  // ---------- the three kinds of email and their default wording ----------
-  // Placeholders: {name} the person getting the email, {match} who they're buying for,
-  // {when} "tomorrow" / "in 3 days" / "on Sunday, December 20", {day} "Tuesday" (or the full date
-  // if it's a week or more away), {occasion}, {budget}.
+  // ---------- what an organizer can change ----------
+  // Every text field can use placeholders:
+  //   {name} the person getting the email, {match} who they're buying for,
+  //   {when} "tomorrow" / "in 3 days" / "on Sunday, December 20",
+  //   {day} "Tuesday" (or the full date if it's a week or more away), {date} "Tuesday, December 8",
+  //   {time} the time typed in the editor, {occasion}, {budget}.
+  // Links: paste one (https://…) and it becomes clickable, or write [Join on Zoom](https://…).
+  const COLORS = {
+    blue: { bg: "#eef1fc", ink: "#2446c7" },
+    green: { bg: "#e7f5ee", ink: "#18794e" },
+    red: { bg: "#fdecea", ink: "#b42318" },
+    gold: { bg: "#fbf3e0", ink: "#8a5a00" },
+    purple: { bg: "#f3eefc", ink: "#6b3fc7" }
+  };
+  const STANDARD_DETAILS = [{ label: "Occasion", value: "{occasion}" }, { label: "Budget", value: "{budget}" }];
+  const SECRET = "Remember, it's a secret 🤫";
+
   const TYPES = {
     match: {
       label: "Match email",
       placeholders: ["name", "match", "occasion", "budget"],
-      subject: "Your Secret Macabi match is here!",
-      message: "Hi {name},\n\nThe names have been drawn. Here's who you're shopping for."
+      defaults: {
+        subject: "Your Secret Macabi match is here!",
+        message: "Hi {name},\n\nThe names have been drawn. Here's who you're shopping for.",
+        showBox: true, boxColor: "blue", boxLabel: "Your match", boxValue: "{match}", boxNote: "",
+        details: STANDARD_DETAILS,
+        showLink: true, linkLabel: "See {match}'s wishlist",
+        footer: SECRET
+      }
     },
     headsUp: {
       label: "Heads-up email",
-      placeholders: ["name", "when", "day", "occasion", "budget"],
-      subject: "The Secret Macabi drawing is {when}!",
-      message: "Hi {name},\n\nGet ready! Add a few gift ideas to your wishlist so your Secret Macabi knows what you love."
+      placeholders: ["name", "when", "day", "date", "time", "occasion", "budget"],
+      defaults: {
+        subject: "The Secret Macabi drawing is {when}!",
+        message: "Hi {name},\n\nGet ready! Add a few gift ideas to your wishlist so your Secret Macabi knows what you love.",
+        time: "",
+        showBox: true, boxColor: "blue", boxLabel: "The drawing is", boxValue: "{date}", boxNote: "{time}",
+        details: STANDARD_DETAILS,
+        showLink: true, linkLabel: "Add to your wishlist",
+        footer: "See you soon!"
+      }
     },
     party: {
       label: "Party reminder",
-      placeholders: ["name", "match", "when", "day", "occasion", "budget"],
-      subject: "Reminder: Did you get your gift yet for the Secret Macabi Party {day}?",
-      message: "Hi {name},\n\nJust a reminder: have you gotten your gift for {match} yet?"
+      placeholders: ["name", "match", "when", "day", "date", "time", "occasion", "budget"],
+      defaults: {
+        subject: "Reminder: Did you get your gift yet for the Secret Macabi Party {day}?",
+        message: "Hi {name},\n\nJust a reminder: have you gotten your gift for {match} yet?",
+        time: "",
+        showBox: true, boxColor: "blue", boxLabel: "The party is", boxValue: "{date}", boxNote: "{time}",
+        details: STANDARD_DETAILS,
+        showLink: true, linkLabel: "See {match}'s wishlist",
+        footer: SECRET
+      }
     }
   };
-  const MAX_SUBJECT = 200;
-  const MAX_MESSAGE = 3000;
 
-  // The wording to use: what the organizer typed, else what they saved, else the default.
+  // Length limits. Required fields fall back to the default when left empty;
+  // optional ones may be blank (a blank part is simply left out of the email).
+  const REQUIRED = { subject: 200, message: 3000, boxValue: 100, linkLabel: 80 };
+  const OPTIONAL = { boxLabel: 60, boxNote: 120, footer: 200, time: 60 };
+  const MAX_DETAILS = 10;
+
   // The match email's subject used to be its own setting (email_subject); it still counts.
   function defaultsFor(type, family) {
-    const t = TYPES[type];
-    return { subject: (type === "match" && family && family.email_subject) || t.subject, message: t.message };
+    const d = JSON.parse(JSON.stringify(TYPES[type].defaults));
+    if (type === "match" && family && family.email_subject) d.subject = family.email_subject;
+    return d;
   }
+
+  // The wording to use, field by field: what the organizer typed, else what they saved, else the default.
+  // Everything is cleaned here, so the server can trust the result whatever the browser sent.
   function resolveTemplate(type, family, override) {
     const saved = (family && family.email_templates && family.email_templates[type]) || {};
-    const typed = override || {};
+    const typed = override && typeof override === "object" ? override : {};
     const def = defaultsFor(type, family);
-    // Subjects are one line (no line breaks can sneak into the email header).
-    const oneLine = (v) => String(v || "").replace(/[\r\n]+/g, " ").trim().slice(0, MAX_SUBJECT);
-    const para = (v) => String(v || "").replace(/\r\n?/g, "\n").trim().slice(0, MAX_MESSAGE);
-    return {
-      subject: oneLine(typed.subject) || oneLine(saved.subject) || def.subject,
-      message: para(typed.message) || para(saved.message) || def.message
-    };
+    const pick = (key) => (key in typed ? typed[key] : key in saved ? saved[key] : def[key]);
+    const text = (v, max) => String(v ?? "").replace(/\r\n?/g, "\n").trim().slice(0, max);
+    const out = {};
+    out.subject = text(pick("subject"), REQUIRED.subject).replace(/\n+/g, " ") || def.subject; // headers are one line
+    out.message = text(pick("message"), REQUIRED.message) || def.message;
+    if ("time" in def) out.time = text(pick("time"), OPTIONAL.time).replace(/\n+/g, " ");
+    out.showBox = pick("showBox") !== false;
+    out.boxColor = COLORS[pick("boxColor")] ? pick("boxColor") : def.boxColor;
+    out.boxLabel = text(pick("boxLabel"), OPTIONAL.boxLabel);
+    out.boxValue = text(pick("boxValue"), REQUIRED.boxValue) || def.boxValue;
+    out.boxNote = text(pick("boxNote"), OPTIONAL.boxNote);
+    const rows = Array.isArray(pick("details")) ? pick("details") : def.details;
+    out.details = rows.slice(0, MAX_DETAILS)
+      .map((r) => ({ label: text(r && r.label, 40).replace(/\n+/g, " "), value: text(r && r.value, 300) }))
+      .filter((r) => r.label || r.value);
+    out.showLink = pick("showLink") !== false;
+    out.linkLabel = text(pick("linkLabel"), REQUIRED.linkLabel) || def.linkLabel;
+    out.footer = text(pick("footer"), OPTIONAL.footer);
+    return out;
   }
+  const isDefault = (type, family, tpl) =>
+    JSON.stringify(resolveTemplate(type, family, tpl)) === JSON.stringify(resolveTemplate(type, family, defaultsFor(type, family)));
+
   const fill = (text, vars) => text.replace(/\{(\w+)\}/g, (all, key) => (vars[key] != null ? vars[key] : all));
+
+  // ---------- links ----------
+  // Turns [label](https://…) and bare https://… links into links; everything else is escaped text.
+  const LINK = /\[([^\]\n]{1,100})\]\((https?:\/\/[^\s)<>"]+)\)|(https?:\/\/[^\s<>"]*[^\s<>".,;:!?)\]'])/g;
+  function linkify(text, color) {
+    let html = "", last = 0, m;
+    LINK.lastIndex = 0;
+    while ((m = LINK.exec(text))) {
+      html += escapeHtml(text.slice(last, m.index));
+      const url = m[2] || m[3];
+      html += `<a href="${escapeHtml(url)}" style="color:${color};font-weight:600;text-decoration:underline;word-break:break-word">${escapeHtml(m[1] || url)}</a>`;
+      last = LINK.lastIndex;
+    }
+    return html + escapeHtml(text.slice(last));
+  }
+  // Plain-text version: "[Join](url)" becomes "Join: url".
+  const unlink = (text) => text.replace(LINK, (all, label, url, bare) => (bare ? bare : `${label}: ${url}`));
 
   // ---------- dates ----------
   // Dates are plain "YYYY-MM-DD" strings. `today` comes from the organizer's browser so
@@ -64,12 +136,10 @@
     const days = Math.round((toUtc(dateStr) - toUtc(todayStr)) / 86400000);
     if (!Number.isFinite(days) || days < 0 || days > 365) return null;
     const asText = (opts) => new Date(toUtc(dateStr)).toLocaleDateString("en-US", Object.assign({ timeZone: "UTC" }, opts));
-    const full = asText({ weekday: "long", month: "long", day: "numeric" });
-    const day = days < 7 ? asText({ weekday: "long" }) : full;
-    if (days === 0) return { phrase: "today", title: "Today", full, day };
-    if (days === 1) return { phrase: "tomorrow", title: "Tomorrow", full, day };
-    if (days < 7) return { phrase: `in ${days} days`, title: `In ${days} days`, full, day };
-    return { phrase: `on ${full}`, title: full, full: "", day };
+    const date = asText({ weekday: "long", month: "long", day: "numeric" });
+    const day = days < 7 ? asText({ weekday: "long" }) : date;
+    const phrase = days === 0 ? "today" : days === 1 ? "tomorrow" : days < 7 ? `in ${days} days` : `on ${date}`;
+    return { phrase, day, date };
   }
 
   // ---------- design pieces ----------
@@ -78,8 +148,9 @@
 
   // The white card with "Secret Macabi" header and a quiet footer.
   // `preview` is the hidden inbox-preview line; padding stops Gmail pulling body text into it.
-  function emailShell({ preview, inner, signoff, footer }) {
+  function emailShell({ preview, inner, footer, signoff }) {
     const previewPad = "&#8204;&nbsp;".repeat(120);
+    const foot = [footer, signoff].filter(Boolean).map(escapeHtml).join("<br>");
     return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"></head>
 <body style="margin:0;padding:0;background:#f4f4f1">
@@ -91,9 +162,7 @@
         <tr><td style="background:#ffffff;border:1px solid #e4e4e0;border-radius:14px;padding:32px 32px 28px">
 ${inner}
         </td></tr>
-        <tr><td align="center" style="padding:20px 8px 0;font:13px/1.6 ${FONT};color:#8a8e96">
-          ${escapeHtml(footer)}${signoff ? `<br>${escapeHtml(signoff)}` : ""}
-        </td></tr>
+        ${foot ? `<tr><td align="center" style="padding:20px 8px 0;font:13px/1.6 ${FONT};color:#8a8e96">${foot}</td></tr>` : ""}
       </table>
     </td></tr>
   </table>
@@ -104,29 +173,30 @@ ${inner}
   function messageHtml(text) {
     const paras = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
     return paras.map((p, i) => `<p style="margin:${i === paras.length - 1 ? "0 0 24px" : "0 0 12px"};font:15px/1.5 ${FONT};color:#17191e">${
-      escapeHtml(p).replace(/\n/g, "<br>")}</p>`).join("\n");
+      linkify(p, "#2446c7").replace(/\n/g, "<br>")}</p>`).join("\n");
   }
 
-  function highlightBox(label, value, sub) {
-    return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef1fc;border-radius:10px">
+  function highlightBox(color, label, value, note) {
+    const c = COLORS[color];
+    return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${c.bg};border-radius:10px">
             <tr><td align="center" style="padding:22px 16px">
-              <div style="font:600 12px/1 ${FONT};letter-spacing:1.5px;text-transform:uppercase;color:#2446c7">${escapeHtml(label)}</div>
-              <div style="padding-top:10px;font:28px/1.2 ${SERIF};color:#17191e">${escapeHtml(value)}</div>
-              ${sub ? `<div style="padding-top:6px;font:14px/1.4 ${FONT};color:#6b6f78">${escapeHtml(sub)}</div>` : ""}
+              ${label ? `<div style="font:600 12px/1.3 ${FONT};letter-spacing:1.5px;text-transform:uppercase;color:${c.ink};padding-bottom:10px">${escapeHtml(label)}</div>` : ""}
+              <div style="font:28px/1.2 ${SERIF};color:#17191e">${escapeHtml(value)}</div>
+              ${note ? `<div style="padding-top:6px;font:14px/1.4 ${FONT};color:#6b6f78">${linkify(note, c.ink)}</div>` : ""}
             </td></tr>
           </table>`;
   }
 
-  function detailRows(family) {
-    const row = (label, value) => value ? `
+  function detailRows(rows, first) {
+    if (!rows.length) return "";
+    const cells = rows.map((r) => `
       <tr>
-        <td style="padding:10px 0;border-top:1px solid #ececea;font:14px/1.4 ${FONT};color:#6b6f78">${label}</td>
-        <td align="right" style="padding:10px 0;border-top:1px solid #ececea;font:600 14px/1.4 ${FONT};color:#17191e">${escapeHtml(value)}</td>
-      </tr>` : "";
-    const rows = row("Occasion", family.occasion) + row("Budget", family.budget);
-    return rows ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px">${rows}
+        <td valign="top" style="padding:10px 12px 10px 0;border-top:1px solid #ececea;font:14px/1.4 ${FONT};color:#6b6f78">${escapeHtml(r.label)}</td>
+        <td align="right" valign="top" style="padding:10px 0;border-top:1px solid #ececea;font:600 14px/1.4 ${FONT};color:#17191e">${linkify(r.value, "#2446c7").replace(/\n/g, "<br>")}</td>
+      </tr>`).join("");
+    return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:${first ? 0 : 20}px">${cells}
       <tr><td colspan="2" style="border-top:1px solid #ececea;font-size:0;line-height:0">&nbsp;</td></tr>
-    </table>` : "";
+    </table>`;
   }
 
   const giftLink = (url, label) =>
@@ -137,42 +207,44 @@ ${inner}
 
   // ---------- build one email ----------
   // type: "match" | "headsUp" | "party"; when: from describeDate (headsUp/party only);
-  // template: { subject, message } typed by the organizer, or omit to use saved/default wording.
+  // template: what the organizer typed in the editor, or omit to use saved/default wording.
   function build({ type, family, name, match, when, wishlistUrl, template }) {
     if (!TYPES[type]) throw new Error("Unknown email type");
     family = family || {};
     const tpl = resolveTemplate(type, family, template);
     const vars = {
       name, match,
-      when: when ? when.phrase : "", day: when ? when.day : "",
-      occasion: family.occasion || "", budget: family.budget || ""
+      when: when ? when.phrase : "", day: when ? when.day : "", date: when ? when.date : "",
+      time: tpl.time || "", occasion: family.occasion || "", budget: family.budget || ""
     };
-    const subject = fill(tpl.subject, vars);
-    const message = fill(tpl.message, vars);
-
-    const box = type === "match" ? highlightBox("Your match", match)
-      : highlightBox(type === "party" ? "The party is" : "The drawing is", when.title, when.full);
-    const linkLabel = type === "headsUp" ? "Add to your wishlist" : `See ${match}'s wishlist`;
-    const footer = type === "headsUp" ? "See you soon!" : "Remember, it's a secret 🤫";
+    const f = (text) => fill(text, vars).trim();
+    const subject = f(tpl.subject);
+    const message = f(tpl.message);
+    const box = tpl.showBox ? { label: f(tpl.boxLabel), value: f(tpl.boxValue), note: f(tpl.boxNote) } : null;
+    // A row whose value comes out empty (say, no budget set) is left out.
+    const rows = tpl.details.map((r) => ({ label: f(r.label), value: f(r.value) })).filter((r) => r.value);
+    const linkLabel = f(tpl.linkLabel);
+    const footer = f(tpl.footer);
 
     const body = plainText([
-      message, "",
-      type === "match" ? `Your match: ${match}` : `${type === "party" ? "The party" : "The drawing"} is ${when.phrase}${when.full ? ` (${when.full})` : ""}`,
-      family.occasion ? `Occasion: ${family.occasion}` : "",
-      family.budget ? `Budget: ${family.budget}` : "", "",
-      `🎁 ${linkLabel}: ${wishlistUrl}`, "",
-      footer.replace(" 🤫", "!"), family.signoff || ""
+      unlink(message), "",
+      box ? [box.label, box.value].filter(Boolean).join(": ") + (box.note ? ` (${unlink(box.note)})` : "") : "",
+      ...rows.map((r) => (r.label ? `${r.label}: ` : "") + unlink(r.value)), "",
+      tpl.showLink ? `🎁 ${linkLabel}: ${wishlistUrl}` : "", "",
+      footer, family.signoff || ""
     ]);
     const html = emailShell({
-      preview: message.replace(/\s+/g, " ").slice(0, 150),
-      signoff: family.signoff,
-      footer,
-      inner: messageHtml(message) + box + detailRows(family) + giftLink(wishlistUrl, linkLabel)
+      preview: unlink(message).replace(/\s+/g, " ").slice(0, 150),
+      footer, signoff: family.signoff,
+      inner: messageHtml(message) +
+        (box ? highlightBox(tpl.boxColor, box.label, box.value, box.note) : "") +
+        detailRows(rows, !box) +
+        (tpl.showLink ? giftLink(wishlistUrl, linkLabel) : "")
     });
     return { subject, body, html };
   }
 
-  const api = { TYPES, MAX_SUBJECT, MAX_MESSAGE, defaultsFor, resolveTemplate, describeDate, build };
+  const api = { TYPES, COLORS, defaultsFor, resolveTemplate, isDefault, describeDate, build };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SecretMacabiEmails = api;
 })(typeof window !== "undefined" ? window : this);

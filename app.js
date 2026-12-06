@@ -747,11 +747,9 @@
   function openEmail(type, opts) {
     const t = Emails.TYPES[type];
     emailCtx = Object.assign({ type }, opts || {});
-    const tpl = Emails.resolveTemplate(type, family);
     $("emailDialogTitle").textContent = t.label;
-    $("emailSubject").value = tpl.subject;
-    $("emailMessage").value = tpl.message;
-    emailField = $("emailMessage");
+    fillEmailForm(Emails.resolveTemplate(type, family));
+    emailField = document.querySelector('#emailCompose [data-t="message"]');
 
     const dated = type !== "match";
     $("emailDateWrap").hidden = !dated;
@@ -766,13 +764,54 @@
     const send = $("emailSend");
     send.hidden = !emailCtx.send;
     if (emailCtx.send) send.textContent = `Send to ${emailCtx.count} ${emailCtx.count === 1 ? "person" : "people"}`;
-    $("emailFootNote").textContent = emailCtx.send ? "Your wording is saved for next time." : "";
+    $("emailFootNote").textContent = emailCtx.send ? "Your changes are saved for next time." : "";
     renderEmailPreview();
     $("emailDialog").showModal();
   }
 
+  // Form fields are tagged data-t="<template key>"; checkboxes hold the show/hide switches.
+  function fillEmailForm(tpl) {
+    document.querySelectorAll("#emailCompose [data-t]").forEach((el) => {
+      const v = tpl[el.dataset.t];
+      if (el.type === "checkbox") el.checked = v !== false;
+      else el.value = v == null ? "" : v;
+    });
+    $("emailColors").innerHTML = Object.keys(Emails.COLORS).map((c) =>
+      `<button type="button" class="swatch" role="radio" data-color="${c}" aria-label="${c}" aria-checked="${c === tpl.boxColor}" style="background:${Emails.COLORS[c].ink}"></button>`).join("");
+    $("emailDetails").innerHTML = "";
+    (tpl.details || []).forEach((r) => addDetailRow(r.label, r.value));
+    syncBoxFields();
+  }
+
+  function addDetailRow(label, value) {
+    const row = document.createElement("div");
+    row.className = "detail-row";
+    row.innerHTML = '<input data-d="label" maxlength="40" placeholder="Label (e.g. Zoom)" aria-label="Row label">' +
+      '<input data-d="value" maxlength="300" placeholder="Text or link" aria-label="Row value">' +
+      '<button type="button" class="ghost" data-act="removeDetail" aria-label="Remove row">✕</button>';
+    row.querySelector('[data-d="label"]').value = label || "";
+    row.querySelector('[data-d="value"]').value = value || "";
+    $("emailDetails").appendChild(row);
+    return row;
+  }
+
+  function syncBoxFields() {
+    document.querySelector(".box-fields").classList.toggle("off", !document.querySelector('#emailCompose [data-t="showBox"]').checked);
+  }
+
   function emailTemplate() {
-    return { subject: $("emailSubject").value, message: $("emailMessage").value };
+    const tpl = {};
+    document.querySelectorAll("#emailCompose [data-t]").forEach((el) => {
+      tpl[el.dataset.t] = el.type === "checkbox" ? el.checked : el.value;
+    });
+    if (emailCtx && emailCtx.type === "match") delete tpl.time;
+    const color = document.querySelector('#emailColors [aria-checked="true"]');
+    if (color) tpl.boxColor = color.dataset.color;
+    tpl.details = [...document.querySelectorAll("#emailDetails .detail-row")].map((row) => ({
+      label: row.querySelector('[data-d="label"]').value,
+      value: row.querySelector('[data-d="value"]').value
+    }));
+    return tpl;
   }
 
   function renderEmailPreview() {
@@ -790,13 +829,11 @@
   let previewTimer;
   function queueEmailPreview() { clearTimeout(previewTimer); previewTimer = setTimeout(renderEmailPreview, 150); }
 
-  // Saves the wording; wording that matches the default isn't stored, so it follows future default changes.
+  // Saves the email; one left at the defaults isn't stored, so it follows future default changes.
   async function saveEmailTemplate(type, template) {
-    const clean = Emails.resolveTemplate(type, family, template);
-    const def = Emails.defaultsFor(type, family);
     const next = Object.assign({}, family.email_templates || {});
-    if (clean.subject === def.subject && clean.message === def.message) delete next[type];
-    else next[type] = clean;
+    if (Emails.isDefault(type, family, template)) delete next[type];
+    else next[type] = Emails.resolveTemplate(type, family, template);
     await persist(() => sb.from("families").update({ email_templates: next }).eq("id", family.id));
     family.email_templates = next;
   }
@@ -804,7 +841,7 @@
   async function onEmailSave() {
     try {
       await saveEmailTemplate(emailCtx.type, emailTemplate());
-      toast("Email wording saved.");
+      toast("Email saved.");
       if (!emailCtx.send) $("emailDialog").close();
     } catch (e) {}
   }
@@ -827,13 +864,25 @@
   function insertPlaceholder(event) {
     const chip = event.target.closest("[data-ph]");
     if (!chip) return;
-    const field = emailField || $("emailMessage");
+    const field = emailField || document.querySelector('#emailCompose [data-t="message"]');
     const text = "{" + chip.dataset.ph + "}";
     const start = field.selectionStart ?? field.value.length;
     const end = field.selectionEnd ?? field.value.length;
     field.setRangeText(text, start, end, "end");
     field.focus();
     renderEmailPreview();
+  }
+
+  function onComposeClick(event) {
+    const swatch = event.target.closest("[data-color]");
+    if (swatch) {
+      document.querySelectorAll("#emailColors [data-color]").forEach((b) => b.setAttribute("aria-checked", b === swatch));
+      renderEmailPreview();
+    }
+    if (event.target.closest('[data-act="removeDetail"]')) {
+      event.target.closest(".detail-row").remove();
+      renderEmailPreview();
+    }
   }
 
   function nameOf(id) { return (memberById(id) || { name: "(removed)" }).name; }
@@ -1053,16 +1102,21 @@
   $("sendHeadsUp").addEventListener("click", openHeadsUp);
   $("sendPartyReminder").addEventListener("click", openPartyReminder);
   $("emailEditors").addEventListener("click", (e) => { const b = e.target.closest("[data-email]"); if (b) openEmail(b.dataset.email); });
-  ["emailSubject", "emailMessage"].forEach((id) => {
-    $(id).addEventListener("input", queueEmailPreview);
-    $(id).addEventListener("focus", () => { emailField = $(id); });
+  const compose = $("emailCompose");
+  compose.addEventListener("input", queueEmailPreview);
+  compose.addEventListener("change", () => { syncBoxFields(); renderEmailPreview(); });
+  compose.addEventListener("click", onComposeClick);
+  // Placeholder chips go into whichever text box was used last.
+  compose.addEventListener("focusin", (e) => {
+    if (e.target.matches('textarea, input:not([type="checkbox"]):not([type="date"])')) emailField = e.target;
   });
-  $("emailDate").addEventListener("input", renderEmailPreview);
   $("emailChips").addEventListener("click", insertPlaceholder);
+  $("emailAddDetail").addEventListener("click", () => {
+    addDetailRow("", "").querySelector("input").focus();
+  });
   $("emailReset").addEventListener("click", () => {
-    const def = Emails.defaultsFor(emailCtx.type, family);
-    $("emailSubject").value = def.subject;
-    $("emailMessage").value = def.message;
+    if (!window.confirm("Reset this email to the default wording and layout?")) return;
+    fillEmailForm(Emails.resolveTemplate(emailCtx.type, family, Emails.defaultsFor(emailCtx.type, family)));
     renderEmailPreview();
   });
   $("emailSave").addEventListener("click", onEmailSave);

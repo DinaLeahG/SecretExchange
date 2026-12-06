@@ -88,12 +88,11 @@ async function callMailer(payload) {
   }
 }
 
-// Email wording from the organizer, if they edited it before sending: { subject, message }.
-// Shape-checked here; length limits and line-break cleanup happen in emails.js.
+// Email wording/layout from the organizer, if they edited it before sending.
+// emails.js cleans every field (lengths, line breaks, allowed colors), so only the shape is checked here.
 function templateFrom(body) {
   const t = body && body.template;
-  if (!t || typeof t !== 'object') return undefined;
-  return { subject: String(t.subject ?? ''), message: String(t.message ?? '') };
+  return t && typeof t === 'object' && !Array.isArray(t) ? t : undefined;
 }
 
 // ---------- routes ----------

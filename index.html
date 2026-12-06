@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="favicon.svg?v=2">
   <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png?v=2">
   <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2">
-  <link rel="stylesheet" href="styles.css?v=26">
+  <link rel="stylesheet" href="styles.css?v=27">
 </head>
 <body>
   <div id="globalMsg" class="toast" role="status" hidden></div>
@@ -157,7 +157,7 @@
 
         <div class="settings-block">
           <h3>Emails</h3>
-          <p class="muted">Change the wording of each email and preview it.</p>
+          <p class="muted">Change the wording, details, and look of each email, with a live preview.</p>
           <div class="row" id="emailEditors">
             <button type="button" data-email="match">Match email</button>
             <button type="button" data-email="headsUp">Heads-up email</button>
@@ -213,13 +213,43 @@
       <button type="button" class="ghost" id="emailClose" aria-label="Close">✕</button>
     </div>
     <div class="dialog-body">
-      <div class="compose">
-        <label class="date-field" id="emailDateWrap"><span id="emailDateLabel">Date</span><input type="date" id="emailDate"></label>
-        <label><span>Subject</span><input id="emailSubject" maxlength="200"></label>
-        <label><span>Message</span><textarea id="emailMessage" maxlength="3000" rows="7"></textarea></label>
+      <div class="compose" id="emailCompose">
+        <div class="grid-2" id="emailDateWrap">
+          <label class="date-field"><span id="emailDateLabel">Date</span><input type="date" id="emailDate"></label>
+          <label><span>Time <small class="muted">(optional)</small></span><input data-t="time" maxlength="60" placeholder="7:00 pm"></label>
+        </div>
+        <label><span>Subject</span><input data-t="subject" maxlength="200"></label>
+        <label><span>Message</span><textarea data-t="message" maxlength="3000" rows="6"></textarea></label>
         <div class="chips-row"><span class="muted">Insert:</span><span id="emailChips" class="row"></span></div>
-        <p class="muted">Below your message, the email adds the match or date box, the occasion and budget, and the wishlist link.</p>
-        <button type="button" class="link" id="emailReset">Reset to default wording</button>
+        <p class="muted">Paste a link (like a Zoom link) and it becomes clickable, or write <code>[Join on Zoom](https://…)</code> to give it a name.</p>
+
+        <details class="compose-section" open>
+          <summary>Highlight box</summary>
+          <label class="check"><input type="checkbox" data-t="showBox"> Show the box</label>
+          <div class="box-fields">
+            <label><span>Small heading</span><input data-t="boxLabel" maxlength="60" placeholder="The party is"></label>
+            <label><span>Big text</span><input data-t="boxValue" maxlength="100"></label>
+            <label><span>Line underneath</span><input data-t="boxNote" maxlength="120" placeholder="{time}"></label>
+            <div class="chips-row"><span class="muted">Color:</span><div class="swatches" id="emailColors" role="radiogroup" aria-label="Box color"></div></div>
+          </div>
+        </details>
+
+        <details class="compose-section" open>
+          <summary>Details</summary>
+          <p class="muted">Rows under the box: time, place, Zoom link, dress code… A row with an empty value is left out.</p>
+          <div id="emailDetails" class="detail-list"></div>
+          <button type="button" class="link" id="emailAddDetail">+ Add row</button>
+        </details>
+
+        <details class="compose-section">
+          <summary>Wishlist link &amp; footer</summary>
+          <label class="check"><input type="checkbox" data-t="showLink"> Show the wishlist link</label>
+          <label><span>Link text</span><input data-t="linkLabel" maxlength="80"></label>
+          <label><span>Footer</span><input data-t="footer" maxlength="200"></label>
+          <p class="muted">The email sign-off from Settings goes under the footer.</p>
+        </details>
+
+        <button type="button" class="link" id="emailReset">Reset everything to default</button>
       </div>
       <div class="email-preview">
         <div class="preview-subject"><span class="muted">Subject</span><strong id="previewSubject"></strong></div>
@@ -229,7 +259,7 @@
     </div>
     <div class="dialog-foot">
       <span class="muted" id="emailFootNote"></span>
-      <button type="button" id="emailSave">Save wording</button>
+      <button type="button" id="emailSave">Save</button>
       <button type="button" class="primary" id="emailSend">Send</button>
     </div>
   </dialog>
@@ -238,7 +268,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.4/dist/umd/supabase.js"></script>
   <script src="config.js?v=4"></script>
-  <script src="emails.js?v=1"></script>
-  <script src="app.js?v=23"></script>
+  <script src="emails.js?v=2"></script>
+  <script src="app.js?v=24"></script>
 </body>
 </html>
